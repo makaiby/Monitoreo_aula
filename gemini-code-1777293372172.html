@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Monitor de Aula - Configurable</title>
+    <style>
+        :root { --bg-color: #f4f4f9; }
+        body { margin: 0; display: flex; font-family: 'Segoe UI', sans-serif; height: 100vh; background-color: var(--bg-color); transition: background-color 0.3s; }
+        
+        /* Panel Izquierdo */
+        .monitor-section { flex: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; border-right: 2px solid #ddd; padding: 20px; }
+        
+        /* Panel Derecho */
+        .history-section { flex: 1; padding: 20px; background: white; overflow-y: auto; display: flex; flex-direction: column; }
+        
+        #status { font-size: 2rem; font-weight: bold; margin-bottom: 10px; text-align: center;}
+        #db-display { font-size: 5rem; margin: 10px 0; }
+        
+        /* Controles de Sensibilidad */
+        .controls { background: rgba(0,0,0,0.05); padding: 15px; border-radius: 10px; margin-bottom: 20px; width: 80%; }
+        .control-group { display: flex; flex-direction: column; margin-bottom: 10px; }
+        label { font-size: 0.9rem; color: #444; margin-bottom: 5px; }
+
+        .btn-container { display: flex; gap: 10px; }
+        button { padding: 15px 25px; font-size: 1rem; cursor: pointer; border-radius: 8px; border: none; color: white; }
+        #startBtn { background: #28a745; }
+        #downloadBtn { background: #007bff; display: none; }
+
+        ul { list-style: none; padding: 0; flex-grow: 1; }
+        li { padding: 8px; border-bottom: 1px solid #eee; font-size: 0.85rem; }
+    </style>
+</head>
+<body>
+
+    <section class="monitor-section" id="main-bg">
+        <div class="controls">
+            <div class="control-group">
+                <label>Umbral Amarilla (Advertencia): <span id="val-yellow">55</span> dB</label>
+                <input type="range" id="range-yellow" min="30" max="100" value="55">
+            </div>
+            <div class="control-group">
+                <label>Umbral Roja (Silbato): <span id="val-red">80</span> dB</label>
+                <input type="range" id="range-red" min="30" max="100" value="80">
+            </div>
+        </div>
+
+        <div id="status">Esperando inicio...</div>
+        <div id="db-display">-- dB</div>
+        
+        <div class="counter-box">
+            🟨 <span id="count-yellow">0</span> | 🟥 <span id="count-red">0</span>
+        </div>
+        
+        <div class="btn-container">
+            <button id="startBtn">Iniciar Monitor</button>
+            <button id="downloadBtn">Guardar Reporte</button>
+        </div>
+    </section>
+
+    <section class="history-section">
+        <h3>Historial</h3>
+        <ul id="history-list"></ul>
+    </section>
+
+    <script>
+        // Elementos de la UI
+        const startBtn = document.getElementById('startBtn');
+        const downloadBtn = document.getElementById('downloadBtn');
+        const dbDisplay = document.getElementById('db-display');
+        const statusText = document.getElementById('status');
+        const mainBg = document.getElementById('main-bg');
+        const historyList = document.getElementById('history-list');
+        
+        // Sliders
+        const rangeYellow = document.getElementById('range-yellow');
+        const rangeRed = document.getElementById('range-red');
+        const valYellow = document.getElementById('val-yellow');
+        const valRed = document.getElementById('val-red');
+
+        let yellowCards = 0; let redCards = 0;
+        let audioContext; let silbatoActivo = false;
+        let lastAlertTime = 0;
+        let logs = [];
+
+        // Actualizar etiquetas de los sliders
+        rangeYellow.oninput = () => valYellow.innerText = rangeYellow.value;
+        rangeRed.oninput = () => valRed.innerText = rangeRed.value;
+
+        function agregarHistorial(tipo) {
+            const tiempo = new Date().toLocaleTimeString();
+            logs.push(`${tiempo} - ${tipo}`);
+            const li = document.createElement('li');
+            li.innerHTML = `<strong>${tipo}</strong> - ${tiempo}`;
+            historyList.prepend(li);
+        }
+
+        function tocarSilbato() {
+            if (silbatoActivo) return;
+            silbatoActivo = true;
+            const osc = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            osc.frequency.setValueAtTime(2500, audioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.4);
+            osc.connect(gain); gain.connect(audioContext.destination);
+            osc.start(); osc.stop(audioContext.currentTime + 0.4);
+            setTimeout(() => { silbatoActivo = false; }, 2000);
+        }
+
+        startBtn.onclick = async () => {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const source = audioContext.createMediaStreamSource(stream);
+                const analyser = audioContext.createAnalyser();
+                analyser.fftSize = 256;
+                source.connect(analyser);
+                const dataArray = new Uint8Array(analyser.frequencyBinCount);
+                
+                startBtn.style.display = 'none';
+                downloadBtn.style.display = 'block';
+
+                function monitor() {
+                    analyser.getByteFrequencyData(dataArray);
+                    let sum = 0;
+                    for (let i = 0; i < dataArray.length; i++) { sum += dataArray[i]; }
+                    let db = Math.round((sum / dataArray.length / 255) * 100);
+                    dbDisplay.innerText = db + " dB";
+
+                    const ahora = Date.now();
+                    const uRed = parseInt(rangeRed.value);
+                    const uYellow = parseInt(rangeYellow.value);
+
+                    if (db > uRed && (ahora - lastAlertTime > 4000)) {
+                        mainBg.style.backgroundColor = "#ff4d4d";
+                        statusText.innerText = "¡SILENCIO POR FAVOR!";
+                        redCards++;
+                        document.getElementById('count-red').innerText = redCards;
+                        agregarHistorial('TARJETA ROJA'); tocarSilbato();
+                        lastAlertTime = ahora;
+                    } else if (db > uYellow && (ahora - lastAlertTime > 4000)) {
+                        mainBg.style.backgroundColor = "#ffeb3b";
+                        statusText.innerText = "BAJEN EL VOLUMEN";
+                        yellowCards++;
+                        document.getElementById('count-yellow').innerText = yellowCards;
+                        agregarHistorial('TARJETA AMARILLA');
+                        lastAlertTime = ahora;
+                    } else if (db < uYellow - 10) {
+                        mainBg.style.backgroundColor = "#f4f4f9";
+                        statusText.innerText = "Buen nivel de voz";
+                    }
+                    requestAnimationFrame(monitor);
+                }
+                monitor();
+            } catch (err) { alert("Error al activar micrófono."); }
+        };
+
+        downloadBtn.onclick = () => {
+            const contenido = `REPORTE DE CLASE\nTotal Amarillas: ${yellowCards}\nTotal Rojas: ${redCards}\n\n` + logs.join('\n');
+            const blob = new Blob([contenido], { type: 'text/plain' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'reporte_aula.txt';
+            a.click();
+        };
+    </script>
+</body>
+</html>
